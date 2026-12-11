@@ -1,0 +1,79 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Fast logic tests (timer, prayer times, reminders, config...) on Linux.
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test core library
+        run: cargo test --lib
+
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test
+
+      - name: Clippy (informational)
+        continue-on-error: true
+        run: cargo clippy --all-targets
+
+      # crt-static: the exe runs on a clean Windows without the VC++ redistributable.
+      - name: Build release
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/dynamic-island.exe dist/
+          Copy-Item README.md dist/
+          Compress-Archive -Path dist/* -DestinationPath dynamic-island-windows.zip -Force
+          (Get-FileHash dynamic-island-windows.zip -Algorithm SHA256).Hash.ToLower() + "  dynamic-island-windows.zip" | Out-File -Encoding ascii dynamic-island-windows.zip.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dynamic-island-windows
+          path: |
+            dynamic-island-windows.zip
+            dynamic-island-windows.zip.sha256
+            target/release/dynamic-island.exe
+
+      # Tag a version (git tag v0.3.0 && git push --tags) to publish a GitHub Release.
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dynamic-island-windows.zip
+            dynamic-island-windows.zip.sha256
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
